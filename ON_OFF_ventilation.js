@@ -28,8 +28,70 @@ async function logToSupabase(payload) {
   }
 }
 
+// --- Shelly Cloud Control API v2 (la v1 est dépréciée) ---
+// Limite imposée par Shelly : 1 requête par seconde
+let lastShellyCall = 0;
+async function shellyPost(server, authKey, path, payload) {
+  const wait = lastShellyCall + 1100 - Date.now();
+  if (wait > 0) await new Promise(r => setTimeout(r, wait));
+  lastShellyCall = Date.now();
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  try {
+    const r = await fetch(`https://${server}${path}?auth_key=${encodeURIComponent(authKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+    const text = await r.text();
+    let body = null;
+    try { body = text ? JSON.parse(text) : null; } catch { /* corps non JSON */ }
+    return { ok: r.ok, httpStatus: r.status, body };
+  } catch (err) {
+    return { ok: false, httpStatus: 0, body: null, networkError: err.message };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+// Résumé court d'un échec Shelly, pour les logs et les notifications
+function shellyError(result) {
+  if (result.networkError) return `réseau: ${result.networkError}`;
+  const code = result.body?.error;
+  const msg = result.body?.data?.messages;
+  return [`HTTP ${result.httpStatus}`, code, Array.isArray(msg) ? msg.join(" ") : msg].filter(Boolean).join(" ");
+}
+
+// Statut d'un appareil (v2 : POST /v2/devices/api/get)
+async function getShellyStatus(server, authKey, deviceId) {
+  const result = await shellyPost(server, authKey, "/v2/devices/api/get", {
+    ids: [deviceId],
+    select: ["status"]
+  });
+  if (!result.ok) return { error: shellyError(result) };
+
+  const body = result.body;
+  const device = Array.isArray(body) ? body[0]
+    : Array.isArray(body?.data) ? body.data[0]
+    : body?.data ?? body;
+  if (!device) return { error: "réponse vide" };
+  if (device.online === 0 || device.online === false) return { error: "appareil hors ligne (online=0)", device };
+  if (!device.status) return { error: "pas de champ status dans la réponse", device };
+  return { device };
+}
+
+// Commande du relais (v2 : POST /v2/devices/api/set/switch)
+async function setShellySwitch(server, authKey, deviceId, on, timerSeconds) {
+  const payload = { id: deviceId, channel: 0, on };
+  if (on && timerSeconds) payload.toggle_after = timerSeconds;
+  const result = await shellyPost(server, authKey, "/v2/devices/api/set/switch", payload);
+  return result.ok ? { ok: true } : { ok: false, error: shellyError(result) };
+}
+
 export default async function handler(req, res) {
-  const { 
+  const {
     TOMORROW_API_KEY: TW_KEY, 
     NOTIF_CHANNEL, 
     SHELLY_API_KEY, 
@@ -89,13 +151,20 @@ export default async function handler(req, res) {
     }
 
     // Shelly (obligatoire)
-    const rShelly = await fetch(`https://${SHELLY_SERVER}/device/status?auth_key=${SHELLY_API_KEY}&id=${SHELLY_DEVICE_ID}`);
-    const dShelly = await rShelly.json();
-
-    const status = dShelly.data?.device_status;
+    const shellyStatus = await getShellyStatus(SHELLY_SERVER, SHELLY_API_KEY, SHELLY_DEVICE_ID);
+    const status = shellyStatus.device?.status;
     const tCave = status?.["temperature:0"]?.tC ?? status?.tmp?.tC;
     const rhCave = status?.["humidity:0"]?.rh ?? status?.hum?.value;
     const haCave = ha(tCave, rhCave);
+
+    // Diagnostic si la lecture de la cave est impossible
+    let alerte = null;
+    if (shellyStatus.error) {
+      alerte = `Lecture cave impossible : ${shellyStatus.error}`;
+    } else if (tCave == null || rhCave == null) {
+      alerte = `Lecture cave incomplète : champs température/humidité introuvables (clés status : ${Object.keys(status || {}).join(", ") || "aucune"})`;
+    }
+    if (alerte) console.error(alerte);
 
     const seuilHA = Math.round((haCave * marginFactor) * 100) / 100;
 
@@ -111,16 +180,17 @@ export default async function handler(req, res) {
     const action = actionValide ? "on" : "off";
     let logAction = action === "on" ? `VMC ON (${CYCLE_DURATION_ON} m)` : "VMC OFF";
 
-    const shellyParams = new URLSearchParams({
-      id: SHELLY_DEVICE_ID_PLUG,
-      auth_key: SHELLY_API_KEY,
-      channel: '0',
-      turn: action,
-      ...(action === "on" && { timer: durationSeconds.toString() })
-    });
-    await fetch(`https://${SHELLY_SERVER}/device/relay/control`, { method: 'POST', body: shellyParams });
+    const relay = await setShellySwitch(SHELLY_SERVER, SHELLY_API_KEY, SHELLY_DEVICE_ID_PLUG, action === "on", durationSeconds);
+    let relayEchec = false;
+    if (!relay.ok) {
+      relayEchec = true;
+      console.error(`Commande relais impossible : ${relay.error}`);
+      logAction += ` (ÉCHEC commande relais : ${relay.error})`;
+    }
+    if (alerte) logAction += ` [${alerte}]`;
 
-    if (action === "on" && MEROSS_KEY) {
+    // Le brassage Meross n'est lancé que si le relais a bien reçu l'ordre
+    if (action === "on" && MEROSS_KEY && !relayEchec) {
       try {
         const merossUrl = `https://meeros-api.onrender.com/allumer?key=${MEROSS_KEY}`;
         const controller = new AbortController();
@@ -135,7 +205,7 @@ export default async function handler(req, res) {
       }
     }
 
-    const statusEmoji = action === "on" ? "🟢" : "🔴";
+    const statusEmoji = relayEchec ? "⚠️" : action === "on" ? "🟢" : "🔴";
 
     const msg = 
       `🏠 CAVE : ${tCave}°C | ${rhCave}% | ${haCave} g/m³\n` +
@@ -147,9 +217,13 @@ export default async function handler(req, res) {
       `ACTION : ${logAction} ${statusEmoji}\n\n`;
 
     if (NOTIF_CHANNEL) {
+      const anomalie = Boolean(alerte) || relayEchec;
       await fetch(`https://ntfy.sh/${NOTIF_CHANNEL}`, {
         method: 'POST',
-        headers: { 'Title': 'METEO & VENTILATION', 'Priority': '2' },
+        headers: {
+          'Title': anomalie ? 'ALERTE VENTILATION' : 'METEO & VENTILATION',
+          'Priority': anomalie ? '4' : '2'
+        },
         body: msg
       });
     }
