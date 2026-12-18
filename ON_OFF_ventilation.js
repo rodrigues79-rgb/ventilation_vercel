@@ -31,7 +31,7 @@ async function logToSupabase(payload) {
 // --- Shelly Cloud Control API v2 (la v1 est dépréciée) ---
 // Limite imposée par Shelly : 1 requête par seconde
 let lastShellyCall = 0;
-async function shellyPost(server, authKey, path, payload) {
+async function shellyPostOnce(server, authKey, path, payload) {
   const wait = lastShellyCall + 1100 - Date.now();
   if (wait > 0) await new Promise(r => setTimeout(r, wait));
   lastShellyCall = Date.now();
@@ -48,7 +48,10 @@ async function shellyPost(server, authKey, path, payload) {
     const text = await r.text();
     let body = null;
     try { body = text ? JSON.parse(text) : null; } catch { /* corps non JSON */ }
-    return { ok: r.ok, httpStatus: r.status, body };
+    // En-têtes de limitation éventuels (Retry-After, X-RateLimit-*), utiles pour comprendre un 429
+    const limites = [];
+    r.headers.forEach((v, k) => { if (/^(retry-after|x-?ratelimit)/i.test(k)) limites.push(`${k}=${v}`); });
+    return { ok: r.ok, httpStatus: r.status, body, limites };
   } catch (err) {
     return { ok: false, httpStatus: 0, body: null, networkError: err.message };
   } finally {
@@ -56,12 +59,29 @@ async function shellyPost(server, authKey, path, payload) {
   }
 }
 
+// Un seul nouvel essai après une pause en cas de 429 (commandes idempotentes : on/off avec minuterie)
+async function shellyPost(server, authKey, path, payload) {
+  let result = await shellyPostOnce(server, authKey, path, payload);
+  if (result.httpStatus === 429) {
+    const retryAfter = parseInt((result.limites || []).find(l => l.startsWith("retry-after="))?.split("=")[1]);
+    const pauseMs = Math.min(Math.max((retryAfter || 0) * 1000, 2500), 4000);
+    await new Promise(r => setTimeout(r, pauseMs));
+    const premier = result;
+    result = await shellyPostOnce(server, authKey, path, payload);
+    result.nouvelEssai = true;
+    if (!result.ok && !result.limites?.length) result.limites = premier.limites;
+  }
+  return result;
+}
+
 // Résumé court d'un échec Shelly, pour les logs et les notifications
 function shellyError(result) {
   if (result.networkError) return `réseau: ${result.networkError}`;
   const code = result.body?.error;
   const msg = result.body?.data?.messages;
-  return [`HTTP ${result.httpStatus}`, code, Array.isArray(msg) ? msg.join(" ") : msg].filter(Boolean).join(" ");
+  const detail = [`HTTP ${result.httpStatus}`, code, Array.isArray(msg) ? msg.join(" ") : msg].filter(Boolean).join(" ");
+  const limites = result.limites?.length ? ` [${result.limites.join(", ")}]` : "";
+  return `${detail}${limites}${result.nouvelEssai ? " (après nouvel essai)" : ""}`;
 }
 
 // Statut d'un appareil (v2 : POST /v2/devices/api/get)
