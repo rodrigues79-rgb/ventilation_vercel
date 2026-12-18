@@ -90,6 +90,13 @@ async function setShellySwitch(server, authKey, deviceId, on, timerSeconds) {
   return result.ok ? { ok: true } : { ok: false, error: shellyError(result) };
 }
 
+// --- Règles de gestion selon la température ---
+// Sous ce seuil extérieur (°C), la ventilation reste à l'arrêt pour éviter le gel de la cave
+const SEUIL_GEL_C = 2;
+// Quand l'extérieur est plus froid que la cave, la marge est multipliée par ce coefficient
+// (on ventile moins souvent pour limiter le refroidissement de la cave)
+const COEF_MARGE_EXT_FROID = 6;
+
 export default async function handler(req, res) {
   const {
     TOMORROW_API_KEY: TW_KEY, 
@@ -107,8 +114,7 @@ export default async function handler(req, res) {
   const lat = "48.909344";
   const lon = "2.241415";
 
-  const marginPercent = parseFloat(H_MARGIN || "0.01") * 100;
-  const marginFactor = 1 - parseFloat(H_MARGIN || "0.01");
+  const baseMargin = parseFloat(H_MARGIN || "0.01");
   const durationSeconds = parseInt(CYCLE_DURATION_ON || "15") * 60;
 
   // Wake-up ping Render (fire & forget, avec timeout)
@@ -166,12 +172,31 @@ export default async function handler(req, res) {
     }
     if (alerte) console.error(alerte);
 
-    const seuilHA = Math.round((haCave * marginFactor) * 100) / 100;
-
-    // Décision : AND sur les sources disponibles, au moins une requise
     const source1OK = haExt1 > 0;
     const source2OK = haExt2 > 0;
-    const actionValide = source1OK && source2OK
+
+    // Température extérieure retenue : la plus basse des sources disponibles (principe de prudence)
+    const tempsExt = [source1OK ? tExt1 : null, source2OK ? tExt2 : null].filter(t => typeof t === "number");
+    const tExtRetenue = tempsExt.length ? Math.min(...tempsExt) : null;
+
+    // Règles selon la température
+    //  1) Ext < 2 °C : ventilation toujours OFF (gel)
+    //  2) Ext > cave : marge de base H_MARGIN (on ventile au maximum, ça réchauffe la cave)
+    //  3) Ext <= cave : marge H_MARGIN x 6 (on ventile moins, pour ne pas refroidir la cave)
+    const gel = tExtRetenue !== null && tExtRetenue < SEUIL_GEL_C;
+    const extPlusChaude = tExtRetenue !== null && typeof tCave === "number" && tExtRetenue > tCave;
+    const margin = extPlusChaude ? baseMargin : baseMargin * COEF_MARGE_EXT_FROID;
+    const marginPercent = Math.round(margin * 1000) / 10;
+    const seuilHA = Math.round((haCave * (1 - margin)) * 100) / 100;
+
+    const regle = tExtRetenue === null ? "pas de température extérieure"
+      : gel ? `GEL : ext ${tExtRetenue}°C < ${SEUIL_GEL_C}°C → OFF`
+      : extPlusChaude ? `ext ${tExtRetenue}°C > cave : marge de base`
+      : `ext ${tExtRetenue}°C ≤ cave : marge x${COEF_MARGE_EXT_FROID}`;
+
+    // Décision : AND sur les sources disponibles (= humidité max sous le seuil), au moins une requise
+    const actionValide = gel ? false                  // gel → off
+      : source1OK && source2OK
       ? (haExt1 < seuilHA) && (haExt2 < seuilHA)  // les deux dispo
       : source1OK ? (haExt1 < seuilHA)              // Open-Meteo seul
       : source2OK ? (haExt2 < seuilHA)              // Tomorrow.io seul
@@ -179,6 +204,7 @@ export default async function handler(req, res) {
 
     const action = actionValide ? "on" : "off";
     let logAction = action === "on" ? `VMC ON (${CYCLE_DURATION_ON} m)` : "VMC OFF";
+    if (gel) logAction = `VMC OFF (gel : ext ${tExtRetenue}°C < ${SEUIL_GEL_C}°C)`;
 
     const relay = await setShellySwitch(SHELLY_SERVER, SHELLY_API_KEY, SHELLY_DEVICE_ID_PLUG, action === "on", durationSeconds);
     let relayEchec = false;
@@ -210,6 +236,7 @@ export default async function handler(req, res) {
     const msg = 
       `🏠 CAVE : ${tCave}°C | ${rhCave}% | ${haCave} g/m³\n` +
       `📉 SEUIL : ${seuilHA} g/m³ (-${marginPercent}%)\n` +
+      `🌡️ RÈGLE : ${regle}\n` +
       `--------------------\n` +
       `🌍 EXT 1 : ${tExt1}°C | ${rhExt1}% | ${haExt1} g\n` +
       `🌍 EXT 2 : ${tExt2}°C | ${rhExt2}% | ${haExt2} g\n` +
