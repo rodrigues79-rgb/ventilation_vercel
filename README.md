@@ -14,7 +14,7 @@ flowchart TD
     GEL -- oui --> OFF["VMC OFF<br/>(anti-gel)"]
     GEL -- non --> CMP{"T° ext supérieure<br/>à T° cave ?"}
     CMP -- oui --> M1["Marge = H_MARGIN"]
-    CMP -- non --> M2["Marge = H_MARGIN × 6"]
+    CMP -- non --> M2["Marge = H_MARGIN × 4"]
     M1 --> HA{"Humidité abs. ext (max des 2 sources)<br/>sous humidité abs. cave × (1 − marge) ?"}
     M2 --> HA
     HA -- oui --> ON["VMC ON (cycle chronométré)<br/>+ brassage Meross via Render"]
@@ -50,9 +50,9 @@ L'humidité absolue (g/m³) est calculée à partir de la température et de l'h
 | --- | --- | --- |
 | Température extérieure **< 2 °C** | Ventilation **toujours OFF** | Éviter le gel de la cave |
 | Extérieur **plus chaud** que la cave | Marge = `H_MARGIN` | Ventiler au maximum : l'air extérieur réchauffe la cave |
-| Extérieur **plus froid ou égal** à la cave | Marge = `H_MARGIN` × 6 | Ventiler moins souvent pour limiter le refroidissement de la cave |
+| Extérieur **plus froid ou égal** à la cave | Marge = `H_MARGIN` × 4 | Ventiler moins souvent pour limiter le refroidissement de la cave |
 
-Avec `H_MARGIN = 0.01` : la marge est de 1 % quand l'extérieur est plus chaud, et de 6 % quand il est plus froid.
+Avec `H_MARGIN = 0.01` : la marge est de 1 % quand l'extérieur est plus chaud, et de 4 % quand il est plus froid.
 Quand les deux sources météo sont disponibles, la température extérieure retenue est **la plus basse des deux** (même principe de prudence que pour l'humidité).
 
 ### 3. Météo extérieure : pourquoi deux sources
@@ -100,4 +100,4 @@ Variables d'environnement à définir sur Vercel :
 | `NOTIF_CHANNEL` | Canal ntfy.sh |
 | `SUPABASE_URL`, `SUPABASE_KEY` | Journal des décisions |
 
-Le seuil de gel (2 °C) et le coefficient × 6 sont définis en tête de `ON_OFF_ventilation.js` (`SEUIL_GEL_C` et `COEF_MARGE_EXT_FROID`).
+Le seuil de gel (2 °C) et le coefficient × 4 sont définis en tête de `ON_OFF_ventilation.js` (`SEUIL_GEL_C` et `COEF_MARGE_EXT_FROID`).

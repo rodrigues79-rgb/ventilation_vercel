@@ -115,7 +115,7 @@ async function setShellySwitch(server, authKey, deviceId, on, timerSeconds) {
 const SEUIL_GEL_C = 2;
 // Quand l'extérieur est plus froid que la cave, la marge est multipliée par ce coefficient
 // (on ventile moins souvent pour limiter le refroidissement de la cave)
-const COEF_MARGE_EXT_FROID = 6;
+const COEF_MARGE_EXT_FROID = 4;
 
 export default async function handler(req, res) {
   const {
@@ -202,7 +202,7 @@ export default async function handler(req, res) {
     // Règles selon la température
     //  1) Ext < 2 °C : ventilation toujours OFF (gel)
     //  2) Ext > cave : marge de base H_MARGIN (on ventile au maximum, ça réchauffe la cave)
-    //  3) Ext <= cave : marge H_MARGIN x 6 (on ventile moins, pour ne pas refroidir la cave)
+    //  3) Ext <= cave : marge H_MARGIN x 4 (on ventile moins, pour ne pas refroidir la cave)
     const gel = tExtRetenue !== null && tExtRetenue < SEUIL_GEL_C;
     const extPlusChaude = tExtRetenue !== null && typeof tCave === "number" && tExtRetenue > tCave;
     const margin = extPlusChaude ? baseMargin : baseMargin * COEF_MARGE_EXT_FROID;
