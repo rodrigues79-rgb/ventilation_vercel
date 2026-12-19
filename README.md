@@ -56,7 +56,7 @@ Quand les deux sources météo sont disponibles, la température extérieure ret
 
 ### 3. Météo extérieure : pourquoi deux sources
 
-Deux services météo indépendants sont interrogés. On retient **le taux d'humidité absolue le plus élevé des deux** : les deux doivent être sous le seuil pour autoriser la ventilation. En prenant le maximum d'humidité extérieure des deux météos, on évite de ventiler quand la météo extérieure est incertaine.
+Deux services météo indépendants sont interrogés. On retient **le taux d'humidité absolue le plus élevé des deux** : les deux doivent être sous le seuil pour autoriser la ventilation. En prenant le maximum d'humidité extérieure des deux météos, on évite de ventiler quand la météo extérieure est incertaine et que l'humidité est potentiellement forte.
 
 - Si **une seule source** répond, elle est utilisée seule.
 - Si **aucune** ne répond, la ventilation reste à l'arrêt.
