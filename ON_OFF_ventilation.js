@@ -97,7 +97,11 @@ async function getShellyStatus(server, authKey, deviceId) {
     : Array.isArray(body?.data) ? body.data[0]
     : body?.data ?? body;
   if (!device) return { error: "réponse vide" };
-  if (device.online === 0 || device.online === false) return { error: "appareil hors ligne (online=0)", device };
+  if (device.online === 0 || device.online === false) {
+    // Capteur sur piles en veille : pas une erreur si une dernière mesure est disponible
+    if (!device.status) return { error: "appareil hors ligne (online=0), aucune mesure disponible", device };
+    return { device, horsLigne: true };
+  }
   if (!device.status) return { error: "pas de champ status dans la réponse", device };
   return { device };
 }
@@ -116,6 +120,36 @@ const SEUIL_GEL_C = 2;
 // Quand l'extérieur est plus froid que la cave, la marge est multipliée par ce coefficient
 // (on ventile moins souvent pour limiter le refroidissement de la cave)
 const COEF_MARGE_EXT_FROID = 4;
+
+// --- Heure du dernier relevé de la cave (affichée à l'heure de Paris) ---
+// Au-delà de ce délai (en heures), la date est ajoutée à l'heure
+const SEUIL_RELEVE_ANCIEN_H = 3;
+
+// Cherche l'horodatage de la dernière mesure dans la réponse Shelly (plusieurs champs possibles)
+function dateDernierReleve(device) {
+  const st = device?.status;
+  const enMs = (s) => {
+    if (typeof s !== "string") return NaN;
+    return Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s.replace(" ", "T") : `${s.replace(" ", "T")}Z`);
+  };
+  const candidats = [
+    enMs(st?._updated),
+    enMs(device?._updated),
+    typeof st?.sys?.unixtime === "number" ? st.sys.unixtime * 1000 : NaN,
+    typeof st?.ts === "number" ? st.ts * 1000 : NaN,
+  ];
+  const now = Date.now();
+  const ms = candidats.find(v => Number.isFinite(v) && v > now - 30 * 86400000 && v < now + 3600000);
+  return ms ?? null;
+}
+
+// "14:32" si le relevé est récent, "18/12 14:32" s'il est vraiment ancien
+function libelleReleve(ms) {
+  if (ms == null) return null;
+  const fmt = (opts) => new Intl.DateTimeFormat("fr-FR", { timeZone: "Europe/Paris", ...opts }).format(new Date(ms));
+  const heure = fmt({ hour: "2-digit", minute: "2-digit" });
+  return Date.now() - ms > SEUIL_RELEVE_ANCIEN_H * 3600000 ? `${fmt({ day: "2-digit", month: "2-digit" })} ${heure}` : heure;
+}
 
 export default async function handler(req, res) {
   const {
@@ -175,6 +209,9 @@ export default async function handler(req, res) {
     const tCave = status?.["temperature:0"]?.tC ?? status?.tmp?.tC;
     const rhCave = status?.["humidity:0"]?.rh ?? status?.hum?.value;
     const haCave = ha(tCave, rhCave);
+    const mesureEnVeille = Boolean(shellyStatus.horsLigne);
+    const releve = libelleReleve(dateDernierReleve(shellyStatus.device));
+    console.log("Horodatage cave", JSON.stringify({ updated: status?._updated, unixtime: status?.sys?.unixtime, ts: status?.ts }));
 
     // Diagnostic si la lecture de la cave est impossible
     let alerte = null;
@@ -187,6 +224,7 @@ export default async function handler(req, res) {
 
     const source1OK = haExt1 > 0;
     const source2OK = haExt2 > 0;
+    if (!source1OK && !source2OK) alerte = (alerte ? `${alerte} ; ` : "") + "Aucune source météo disponible";
 
     // Température extérieure retenue : la plus basse des sources disponibles (principe de prudence)
     const tempsExt = [source1OK ? tExt1 : null, source2OK ? tExt2 : null].filter(t => typeof t === "number");
@@ -231,7 +269,8 @@ export default async function handler(req, res) {
     const statusEmoji = relayEchec ? "⚠️" : action === "on" ? "🟢" : "🔴";
 
     const msg = 
-      `🏠 CAVE : ${tCave}°C | ${rhCave}% | ${haCave} g/m³\n` +
+      `🏠 CAVE : ${tCave}°C | ${rhCave}% (${releve ?? "heure inconnue"}) | ${haCave} g/m³\n` +
+      `🕒 Dernier relevé : ${releve ?? "inconnu"}${mesureEnVeille ? " (capteur en veille)" : ""}\n` +
       `📉 SEUIL : ${seuilHA} g/m³ (-${marginPercent}%)\n` +
       `🌡️ RÈGLE : ${regle}\n` +
       `--------------------\n` +

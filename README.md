@@ -70,6 +70,20 @@ Ce choix donne un système plus simple (moins de capteurs à installer, alimente
 L'actionneur du ventilateur dispose d'une **temporisation locale** qui provoque son arrêt automatique avant le prochain appel ON du cron.
 Le système est donc normalement à l'arrêt entre deux cycles. La commande OFF distante envoyée à chaque appel constitue une **sécurité supplémentaire**.
 
+## Alertes
+
+Une notification prioritaire (« ALERTE VENTILATION ») n'est envoyée que lorsque le fonctionnement est bloqué :
+
+- la lecture de la cave est impossible (aucune mesure disponible) ;
+- la commande du relais de la VMC échoue ;
+- aucune source météo extérieure ne répond.
+
+Un capteur de cave sur piles « en veille » (hors ligne côté cloud Shelly) dont la dernière mesure est connue n'est **pas** une erreur : la décision est prise avec cette mesure et la notification indique seulement « capteur en veille ».
+
+## Heure du dernier relevé
+
+La notification affiche l'heure de la dernière mesure de la cave à côté de l'humidité, et sur une ligne « Dernier relevé ». Quand le relevé a plus de 3 heures (`SEUIL_RELEVE_ANCIEN_H`), la date est ajoutée (par exemple `18/12 14:32`). Les heures sont celles de Paris.
+
 ## Hébergement actuel
 
 | Élément | Service |
