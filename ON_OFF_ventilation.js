@@ -125,10 +125,8 @@ export default async function handler(req, res) {
     SHELLY_SERVER, 
     SHELLY_DEVICE_ID,
     SHELLY_DEVICE_ID_PLUG,
-    MEROSS_KEY,
     H_MARGIN,             
     CYCLE_DURATION_ON, 
-    LABEL_POSITION_EXT2,
   } = process.env;
 
   const lat = "48.909344";
@@ -136,11 +134,6 @@ export default async function handler(req, res) {
 
   const baseMargin = parseFloat(H_MARGIN || "0.01");
   const durationSeconds = parseInt(CYCLE_DURATION_ON || "15") * 60;
-
-  // Wake-up ping Render (fire & forget, avec timeout)
-  const wakeController = new AbortController();
-  setTimeout(() => wakeController.abort(), 1000);
-  fetch(`https://meeros-api.onrender.com/health`, { signal: wakeController.signal }).catch(() => {});
 
   if (!TW_KEY || !SHELLY_API_KEY) {
     return res.status(500).json({ error: "Configuration manquante" });
@@ -234,22 +227,6 @@ export default async function handler(req, res) {
       logAction += ` (ÉCHEC commande relais : ${relay.error})`;
     }
     if (alerte) logAction += ` [${alerte}]`;
-
-    // Le brassage Meross n'est lancé que si le relais a bien reçu l'ordre
-    if (action === "on" && MEROSS_KEY && !relayEchec) {
-      try {
-        const merossUrl = `https://meeros-api.onrender.com/allumer?key=${MEROSS_KEY}`;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
-        await fetch(merossUrl, { signal: controller.signal })
-          .then(() => console.log("Signal Meross transmis"))
-          .catch(err => console.log("Signal Meross envoyé"));
-        clearTimeout(timeoutId);
-        logAction += ` + Brassage ${LABEL_POSITION_EXT2} (8 m)`;
-      } catch (merossError) {
-        console.error("Erreur Meross:", merossError.message);
-      }
-    }
 
     const statusEmoji = relayEchec ? "⚠️" : action === "on" ? "🟢" : "🔴";
 

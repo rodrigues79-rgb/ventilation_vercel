@@ -17,7 +17,7 @@ flowchart TD
     CMP -- non --> M2["Marge = H_MARGIN × 4"]
     M1 --> HA{"Humidité abs. ext (max des 2 sources)<br/>sous humidité abs. cave × (1 − marge) ?"}
     M2 --> HA
-    HA -- oui --> ON["VMC ON (cycle chronométré)<br/>+ brassage Meross via Render"]
+    HA -- oui --> ON["VMC ON (cycle chronométré)"]
     HA -- non --> OFF2["VMC OFF"]
     ON --> LOG["Journal Supabase<br/>+ notification ntfy"]
     OFF --> LOG
@@ -29,7 +29,6 @@ flowchart TD
 - **Capteur de la cave** : température et humidité, lues via la [Shelly Cloud Control API v2](https://shelly-api-docs.shelly.cloud/cloud-control-api/communication-v2).
 - **Météo extérieure** : [Open-Meteo](https://open-meteo.com/) et [Tomorrow.io](https://www.tomorrow.io/).
 - **Relais de la VMC** : commandé via la Shelly Cloud Control API v2 (cycle chronométré, durée réglable).
-- **Brassage de l'air (Meross)** : déclenché par une API dédiée, hébergée sur Render.
 
 ## Règles de gestion
 
@@ -66,9 +65,9 @@ Deux services météo indépendants sont interrogés. On retient **le taux d'hum
 
 Ce choix donne un système plus simple (moins de capteurs à installer, alimenter et entretenir) et plus résilient : deux sources indépendantes tolèrent la panne de l'une, et il n'y a aucun capteur exposé aux intempéries.
 
-## Sécurité et arrêt des ventilateurs
+## Sécurité et arrêt du ventilateur
 
-Les actionneurs des ventilateurs disposent d'une **temporisation locale** qui provoque leur arrêt automatique avant le prochain appel ON du cron.
+L'actionneur du ventilateur dispose d'une **temporisation locale** qui provoque son arrêt automatique avant le prochain appel ON du cron.
 Le système est donc normalement à l'arrêt entre deux cycles. La commande OFF distante envoyée à chaque appel constitue une **sécurité supplémentaire**.
 
 ## Hébergement actuel
@@ -76,7 +75,6 @@ Le système est donc normalement à l'arrêt entre deux cycles. La commande OFF 
 | Élément | Service |
 | --- | --- |
 | Fonction de ventilation (`ON_OFF_ventilation.js`) | [Vercel](https://vercel.com/) |
-| API Meross (brassage) | [Render](https://render.com/) |
 | Journal des décisions (table `logs_ventilation`) | [Supabase](https://supabase.com/) |
 | Notifications | [ntfy.sh](https://ntfy.sh/) |
 
@@ -96,7 +94,6 @@ Variables d'environnement à définir sur Vercel :
 | `TOMORROW_API_KEY` | Clé Tomorrow.io |
 | `H_MARGIN` | Marge de base sur l'humidité absolue (0,01 = 1 %) |
 | `CYCLE_DURATION_ON` | Durée d'un cycle de ventilation, en minutes (doit rester inférieure à l'intervalle du cron) |
-| `MEROSS_KEY`, `LABEL_POSITION_EXT2` | Brassage Meross (clé et libellé) |
 | `NOTIF_CHANNEL` | Canal ntfy.sh |
 | `SUPABASE_URL`, `SUPABASE_KEY` | Journal des décisions |
 
