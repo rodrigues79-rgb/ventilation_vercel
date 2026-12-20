@@ -115,11 +115,18 @@ async function setShellySwitch(server, authKey, deviceId, on, timerSeconds) {
 }
 
 // --- Règles de gestion selon la température ---
-// Sous ce seuil extérieur (°C), la ventilation reste à l'arrêt pour éviter le gel de la cave
-const SEUIL_GEL_C = 2;
-// Quand l'extérieur est plus froid que la cave, la marge est multipliée par ce coefficient
-// (on ventile moins souvent pour limiter le refroidissement de la cave)
-const COEF_MARGE_EXT_FROID = 4;
+// Réglables par variables d'environnement Vercel (valeurs par défaut ci-dessous si absentes ou invalides) :
+//  - T_MIN_STOP : sous cette température extérieure (°C), la ventilation reste à l'arrêt (antigel)
+//  - FACTOR_H_MARGIN_COLD : quand l'extérieur est plus froid que la cave, la marge H_MARGIN est
+//    multipliée par ce facteur (on ventile moins souvent pour limiter le refroidissement de la cave)
+const T_MIN_STOP_DEFAUT = 2;
+const FACTOR_H_MARGIN_COLD_DEFAUT = 4;
+
+// Lit un nombre dans une variable d'environnement (virgule ou point), sinon la valeur par défaut
+function nombreEnv(valeur, defaut) {
+  const n = parseFloat(String(valeur ?? "").replace(",", "."));
+  return Number.isFinite(n) ? n : defaut;
+}
 
 // --- Heure du dernier relevé de la cave (affichée à l'heure de Paris) ---
 // Au-delà de ce délai (en heures), la date est ajoutée à l'heure
@@ -160,13 +167,17 @@ export default async function handler(req, res) {
     SHELLY_DEVICE_ID,
     SHELLY_DEVICE_ID_PLUG,
     H_MARGIN,             
-    CYCLE_DURATION_ON, 
+    CYCLE_DURATION_ON,
+    T_MIN_STOP,
+    FACTOR_H_MARGIN_COLD,
   } = process.env;
 
   const lat = "48.909344";
   const lon = "2.241415";
 
   const baseMargin = parseFloat(H_MARGIN || "0.01");
+  const tMinStop = nombreEnv(T_MIN_STOP, T_MIN_STOP_DEFAUT);
+  const facteurMargeFroid = nombreEnv(FACTOR_H_MARGIN_COLD, FACTOR_H_MARGIN_COLD_DEFAUT);
   const durationSeconds = parseInt(CYCLE_DURATION_ON || "15") * 60;
 
   if (!TW_KEY || !SHELLY_API_KEY) {
@@ -231,19 +242,19 @@ export default async function handler(req, res) {
     const tExtRetenue = tempsExt.length ? Math.min(...tempsExt) : null;
 
     // Règles selon la température
-    //  1) Ext < 2 °C : ventilation toujours OFF (gel)
+    //  1) Ext < T_MIN_STOP : ventilation toujours OFF (antigel)
     //  2) Ext > cave : marge de base H_MARGIN (on ventile au maximum, ça réchauffe la cave)
-    //  3) Ext <= cave : marge H_MARGIN x 4 (on ventile moins, pour ne pas refroidir la cave)
-    const gel = tExtRetenue !== null && tExtRetenue < SEUIL_GEL_C;
+    //  3) Ext <= cave : marge H_MARGIN x FACTOR_H_MARGIN_COLD (on ventile moins, pour ne pas refroidir la cave)
+    const gel = tExtRetenue !== null && tExtRetenue < tMinStop;
     const extPlusChaude = tExtRetenue !== null && typeof tCave === "number" && tExtRetenue > tCave;
-    const margin = extPlusChaude ? baseMargin : baseMargin * COEF_MARGE_EXT_FROID;
+    const margin = extPlusChaude ? baseMargin : baseMargin * facteurMargeFroid;
     const marginPercent = Math.round(margin * 1000) / 10;
     const seuilHA = Math.round((haCave * (1 - margin)) * 100) / 100;
 
     const regle = tExtRetenue === null ? "pas de température extérieure"
-      : gel ? `GEL : ext ${tExtRetenue}°C < ${SEUIL_GEL_C}°C → OFF`
+      : gel ? `GEL : ext ${tExtRetenue}°C < ${tMinStop}°C → OFF`
       : extPlusChaude ? `ext ${tExtRetenue}°C > cave : marge de base`
-      : `ext ${tExtRetenue}°C ≤ cave : marge x${COEF_MARGE_EXT_FROID}`;
+      : `ext ${tExtRetenue}°C ≤ cave : marge x${facteurMargeFroid}`;
 
     // Décision : AND sur les sources disponibles (= humidité max sous le seuil), au moins une requise
     const actionValide = gel ? false                  // gel → off
@@ -255,7 +266,7 @@ export default async function handler(req, res) {
 
     const action = actionValide ? "on" : "off";
     let logAction = action === "on" ? `VMC ON (${CYCLE_DURATION_ON} m)` : "VMC OFF";
-    if (gel) logAction = `VMC OFF (gel : ext ${tExtRetenue}°C < ${SEUIL_GEL_C}°C)`;
+    if (gel) logAction = `VMC OFF (gel : ext ${tExtRetenue}°C < ${tMinStop}°C)`;
 
     const relay = await setShellySwitch(SHELLY_SERVER, SHELLY_API_KEY, SHELLY_DEVICE_ID_PLUG, action === "on", durationSeconds);
     let relayEchec = false;

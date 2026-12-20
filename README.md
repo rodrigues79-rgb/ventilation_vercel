@@ -10,11 +10,11 @@ Chaque décision est enregistrée dans une base et notifiée sur le téléphone.
 flowchart TD
     CRON["cron-job.org<br/>appel toutes les 15 min"] --> FN["Fonction Vercel<br/>ON_OFF_ventilation.js"]
     FN --> LECT["Lectures<br/>cave : capteur Shelly<br/>extérieur : Open-Meteo + Tomorrow.io"]
-    LECT --> GEL{"T° ext sous 2 °C ?"}
+    LECT --> GEL{"T° ext sous T_MIN_STOP ?"}
     GEL -- oui --> OFF["VMC OFF<br/>(anti-gel)"]
     GEL -- non --> CMP{"T° ext supérieure<br/>à T° cave ?"}
     CMP -- oui --> M1["Marge = H_MARGIN"]
-    CMP -- non --> M2["Marge = H_MARGIN × 4"]
+    CMP -- non --> M2["Marge = H_MARGIN × FACTOR_H_MARGIN_COLD"]
     M1 --> HA{"Humidité abs. ext (max des 2 sources)<br/>sous humidité abs. cave × (1 − marge) ?"}
     M2 --> HA
     HA -- oui --> ON["VMC ON (cycle chronométré)"]
@@ -40,18 +40,18 @@ La ventilation est lancée seulement si l'humidité absolue extérieure est inf�
 seuil = humidité absolue de la cave × (1 − marge)
 ```
 
-La marge de base est la variable `H_MARGIN` (par exemple `0.01` = 1 %). Elle est multipliée selon la température (voir ci-dessous).
+La marge de base est la variable `H_MARGIN`, exprimée en **fraction** (par exemple `0.02` = 2 %). Elle est multipliée selon la température (voir ci-dessous).
 L'humidité absolue (g/m³) est calculée à partir de la température et de l'humidité relative.
 
 ### 2. Règles selon la température
 
 | Situation | Règle | Raison |
 | --- | --- | --- |
-| Température extérieure **< 2 °C** | Ventilation **toujours OFF** | Éviter le gel de la cave |
+| Température extérieure **< `T_MIN_STOP`** (2 °C par défaut) | Ventilation **toujours OFF** | Éviter le gel de la cave |
 | Extérieur **plus chaud** que la cave | Marge = `H_MARGIN` | Ventiler au maximum : l'air extérieur réchauffe la cave |
-| Extérieur **plus froid ou égal** à la cave | Marge = `H_MARGIN` × 4 | Ventiler moins souvent pour limiter le refroidissement de la cave |
+| Extérieur **plus froid ou égal** à la cave | Marge = `H_MARGIN` × `FACTOR_H_MARGIN_COLD` (4 par défaut) | Ventiler moins souvent pour limiter le refroidissement de la cave |
 
-Avec `H_MARGIN = 0.01` : la marge est de 1 % quand l'extérieur est plus chaud, et de 4 % quand il est plus froid.
+Exemple avec `H_MARGIN = 0.02`, `FACTOR_H_MARGIN_COLD = 5` et `T_MIN_STOP = 3` : arrêt total sous 3 °C, marge de 2 % quand l'extérieur est plus chaud que la cave, et de 10 % quand il est plus froid.
 Quand les deux sources météo sont disponibles, la température extérieure retenue est **la plus basse des deux** (même principe de prudence que pour l'humidité).
 
 ### 3. Météo extérieure : pourquoi deux sources
@@ -106,9 +106,11 @@ Variables d'environnement à définir sur Vercel :
 | `SHELLY_DEVICE_ID` | Capteur de température et d'humidité de la cave |
 | `SHELLY_DEVICE_ID_PLUG` | Prise qui commande la VMC |
 | `TOMORROW_API_KEY` | Clé Tomorrow.io |
-| `H_MARGIN` | Marge de base sur l'humidité absolue (0,01 = 1 %) |
-| `CYCLE_DURATION_ON` | Durée d'un cycle de ventilation, en minutes (doit rester inférieure à l'intervalle du cron) |
+| `H_MARGIN` | Marge de base sur l'humidité absolue, en fraction (`0.02` = 2 % ; ne pas écrire `2`, ce serait 200 %). Défaut : `0.01` |
+| `T_MIN_STOP` | Température extérieure (°C) en dessous de laquelle la ventilation reste à l'arrêt (antigel). Défaut : `2` |
+| `FACTOR_H_MARGIN_COLD` | Facteur appliqué à `H_MARGIN` quand l'extérieur est plus froid que la cave. Défaut : `4` |
+| `CYCLE_DURATION_ON` | Durée d'un cycle de ventilation, en minutes. Doit rester inférieure à l'intervalle du cron (15 min) : avec `14`, il ne reste qu'1 minute d'arrêt entre deux cycles. Défaut : `15` |
 | `NOTIF_CHANNEL` | Canal ntfy.sh |
 | `SUPABASE_URL`, `SUPABASE_KEY` | Journal des décisions |
 
-Le seuil de gel (2 °C) et le coefficient × 4 sont définis en tête de `ON_OFF_ventilation.js` (`SEUIL_GEL_C` et `COEF_MARGE_EXT_FROID`).
+`T_MIN_STOP` et `FACTOR_H_MARGIN_COLD` sont optionnelles : si elles sont absentes ou invalides, le code utilise ses valeurs par défaut (2 °C et × 4). Un changement de variable ne s'applique qu'à partir du prochain déploiement Vercel.
